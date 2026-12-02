@@ -245,6 +245,18 @@ arm64), the agent for Linux (amd64 and arm64), and `sha256sums.txt`. The asset
 names are stable, so the `latest` URLs keep working.
 
 ```sh
+# the CLI, on a laptop: into ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/danilrwx/vpnctl/main/scripts/install.sh | sh
+
+# the agent, on a host: into /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/danilrwx/vpnctl/main/scripts/install.sh | sh -s -- agent
+```
+
+The script picks the archive for this OS and architecture, checks it against
+`sha256sums.txt` and installs nothing on a mismatch. `VPNCTL_VERSION=v0.2.0`
+pins a release and `VPNCTL_BIN_DIR` changes the directory. The same by hand:
+
+```sh
 # the CLI, on a laptop
 curl -LO https://github.com/danilrwx/vpnctl/releases/latest/download/vpnctl_linux_amd64.tar.gz
 tar xzf vpnctl_linux_amd64.tar.gz
