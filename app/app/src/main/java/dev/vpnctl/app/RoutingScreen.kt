@@ -162,12 +162,11 @@ fun RoutingScreen(
     var answer by remember { mutableStateOf<RouteAnswerRow?>(null) }
     var busy by remember { mutableStateOf(false) }
     var editingExit by remember { mutableStateOf(false) }
-    var exitPolicy by remember { mutableStateOf("auto") }
-    var exitPrefer by remember { mutableStateOf("") }
-    var exitBusy by remember { mutableStateOf(false) }
+    var links by remember { mutableStateOf(emptyList<LinkRow>()) }
 
     LaunchedEffect(epoch) {
         status = onIo {
+            links = app?.let { parseHostLinks(it.hostLinks()) } ?: emptyList()
             hosts = app?.let { parseRouting(it.routing()) } ?: emptyList()
 
             if (hosts.none { it.name == picked }) {
@@ -227,12 +226,8 @@ fun RoutingScreen(
 
         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             if (!host?.exit.isNullOrEmpty()) {
-                Box(modifier = Modifier.clickable {
-                    exitPolicy = if (host.exit.startsWith("fixed")) "fixed" else "auto"
-                    exitPrefer = host.exit.substringAfter("prefer ", "").trim()
-                    editingExit = true
-                }) {
-                    InfoChip("exit · ${host.exit}", color = Muted)
+                Box(modifier = Modifier.clickable { editingExit = true }) {
+                    InfoChip("Exit · ${currentExit(picked, links, host.exit).label}", color = Link)
                 }
             }
         }
@@ -383,47 +378,15 @@ fun RoutingScreen(
 
     val chain = active?.name ?: "split"
 
-    if (editingExit) {
-        val exits = hosts.filter { it.role != "entry" }
-
-        AppDialog(
-            title = "Exit for $picked",
+    if (editingExit && host != null) {
+        ExitDialog(
+            entry = picked,
+            links = links,
+            current = currentExit(picked, links, host.exit),
             onDismiss = { editingExit = false },
-            confirmLabel = "Save",
-            confirmEnabled = !exitBusy && (exitPolicy == "auto" || exitPrefer.isNotEmpty()),
-            onConfirm = {
-                exitBusy = true
-
-                scope.launch {
-                    status = onIo { setExitText(Core.current(), picked, exitPolicy, exitPrefer) }
-                    exitBusy = false
-
-                    if (status.startsWith("ok")) {
-                        editingExit = false
-                        epoch++
-                    }
-                }
-            },
-            content = {
-                Text(
-                    "auto lets the engine pick the fastest exit; fixed pins every connection to one",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Muted,
-                )
-
-                Row(modifier = Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Chip("auto", { exitPolicy = "auto" }, selected = exitPolicy == "auto")
-                    Chip("fixed", { exitPolicy = "fixed" }, selected = exitPolicy == "fixed")
-                }
-
-                if (exitPolicy == "fixed") {
-                    Text("exit", style = MaterialTheme.typography.labelMedium, color = Muted, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        exits.forEach { e ->
-                            Chip(e.name, { exitPrefer = e.name }, selected = exitPrefer == e.name)
-                        }
-                    }
-                }
+            onSaved = {
+                editingExit = false
+                epoch++
             },
         )
     }
@@ -613,19 +576,6 @@ fun RouteRuleView(number: Int, rule: RouteRuleRow, onClick: () -> Unit = {}) {
 }
 
 // ── the mutating calls ─────────────────────────────────────────────────────
-
-/** setExitText pins or frees the exit of one host. */
-fun setExitText(app: mobile.App?, host: String, policy: String, prefer: String): String {
-    if (app == null) {
-        return "no state"
-    }
-
-    return try {
-        "ok: ${app.setExit(host, policy, prefer)} · applied on the next apply"
-    } catch (e: Exception) {
-        "error: ${e.message}"
-    }
-}
 
 fun ruleAddText(app: mobile.App?, host: String, chain: String, kind: String, value: String, action: String, note: String): String {
     if (app == null) {

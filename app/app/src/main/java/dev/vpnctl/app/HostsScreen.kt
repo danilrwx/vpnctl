@@ -1,6 +1,5 @@
 package dev.vpnctl.app
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -16,6 +15,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,6 +53,10 @@ fun HostsScreen(
     var linkTo by remember { mutableStateOf("") }
     var linkProtos by remember { mutableStateOf(setOf("awg")) }
     var linkingBusy by remember { mutableStateOf(false) }
+    var removal by remember { mutableStateOf<Removal?>(null) }
+    var section by remember { mutableStateOf(0) }
+    var maintenance by remember { mutableStateOf<LinkRow?>(null) }
+    var exitLink by remember { mutableStateOf<LinkRow?>(null) }
     var editingLink by remember { mutableStateOf<LinkRow?>(null) }
     var editProtos by remember { mutableStateOf(emptySet<String>()) }
     var editActive by remember { mutableStateOf("") }
@@ -64,11 +68,14 @@ fun HostsScreen(
         hosts = withContext(Dispatchers.IO) { app?.let { parseHosts(it.hosts()) } ?: emptyList() }
         links = withContext(Dispatchers.IO) { app?.let { parseHostLinks(it.hostLinks()) } ?: emptyList() }
 
-        status = onIo {
-            val json = app?.plan("") ?: return@onIo "no state"
-            plans = parsePlan(json).associateBy { it.name }
-            ""
-        }
+        status = loadPlans(app, head, hosts.map { it.name }, epoch > 0) { plans = it }
+    }
+
+    fun newLink() {
+        linkFrom = ""
+        linkTo = ""
+        linkProtos = setOf("awg")
+        linking = true
     }
 
     val entries = hosts.filter { it.role == "entry" }
@@ -82,105 +89,102 @@ fun HostsScreen(
                 "${exits.size} ${plural(exits.size, "exit", "exits")}",
             onBack = onBack,
             actions = {
-                IconAction(Icons.Outlined.Add, onAddHost, "Add host")
+                if (section == 0) {
+                    IconAction(Icons.Outlined.Add, onAddHost, "Add host")
+                } else {
+                    IconAction(Icons.Outlined.Add, ::newLink, "New link")
+                }
                 IconAction(Icons.Outlined.Refresh, { epoch++ }, "Reload")
             },
         )
 
-        LazyColumn(modifier = Modifier.weight(1f)) {
-            if (hosts.isEmpty()) {
-                item {
-                    Text(
-                        "no hosts described: add one with the plus, then bootstrap it from the command line",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Muted,
-                        modifier = Modifier.padding(16.dp),
-                    )
+        UnderlineTabs(listOf("Servers", "Links · ${links.size}"), section) { section = it }
+        if (section == 0) {
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                if (hosts.isEmpty()) {
+                    item {
+                        Text(
+                            "no hosts described: add one with the plus, then bootstrap it from the command line",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Muted,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
                 }
-            }
 
-            if (entries.isNotEmpty()) {
-                item {
-                    SectionLabel("Entries · the way in")
-                    SurfaceCard(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        entries.forEachIndexed { index, host ->
-                            if (index > 0) {
-                                HorizontalDivider(color = Edge)
+                if (entries.isNotEmpty()) {
+                    item {
+                        SectionLabel("Entries · the way in")
+                        SurfaceCard(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            entries.forEachIndexed { index, host ->
+                                if (index > 0) {
+                                    HorizontalDivider(color = Edge)
+                                }
+
+                                HostRowView(
+                                    host, plans[host.name], head,
+                                    onClick = { onPick(host.name) },
+                                    onRemove = { removal = Removal.Host(host.name) },
+                                )
                             }
+                        }
+                    }
+                }
 
-                            HostRowView(host, plans[host.name], head, onClick = { onPick(host.name) })
+                if (exits.isNotEmpty()) {
+                    item {
+                        SectionLabel("Exits · where traffic leaves")
+                        SurfaceCard(modifier = Modifier.padding(horizontal = 16.dp)) {
+                            exits.forEachIndexed { index, host ->
+                                if (index > 0) {
+                                    HorizontalDivider(color = Edge)
+                                }
+
+                                HostRowView(
+                                    host, plans[host.name], head,
+                                    onClick = { onPick(host.name) },
+                                    onRemove = { removal = Removal.Host(host.name) },
+                                )
+                            }
                         }
                     }
                 }
             }
-
-            if (exits.isNotEmpty()) {
+        } else {
+            LazyColumn(modifier = Modifier.weight(1f)) {
                 item {
-                    SectionLabel("Exits · where traffic leaves")
+                    SectionLabel(if (links.isEmpty()) "No links" else "Tap a link to edit transports")
                     SurfaceCard(modifier = Modifier.padding(horizontal = 16.dp)) {
-                        exits.forEachIndexed { index, host ->
+                        links.forEachIndexed { index, link ->
                             if (index > 0) {
                                 HorizontalDivider(color = Edge)
                             }
 
-                            HostRowView(host, plans[host.name], head, onClick = { onPick(host.name) })
-                        }
-                    }
-                }
-            }
-
-            item {
-                SectionLabel("Links", "${links.size}")
-                SurfaceCard(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    links.forEachIndexed { index, link ->
-                        if (index > 0) {
-                            HorizontalDivider(color = Edge)
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
+                            HostLinkRow(
+                                link,
+                                onRemove = { removal = Removal.Link(link.from, link.to) },
+                                onEdit = {
                                     editingLink = link
                                     editProtos = link.protocols.split(" ").filter { it.isNotEmpty() }.toSet()
                                     editActive = link.active
-                                }
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            MonoText(
-                                "${link.from} → ${link.to}",
-                                color = Ink,
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f),
+                                },
                             )
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                link.protocols.split(" ").filter { it.isNotEmpty() }.forEach { proto ->
-                                    Pill(proto, if (proto == link.active) PillKind.OK else PillKind.PLAIN)
+                            Row(modifier = Modifier.padding(horizontal = 8.dp)) {
+                                TextButton(onClick = { maintenance = link }) {
+                                    Text(if (link.paused) "Resume" else "Pause", color = Link)
+                                }
+                                if (!link.paused) {
+                                    TextButton(onClick = { exitLink = link }) {
+                                        Text("Exit policy", color = Link)
+                                    }
                                 }
                             }
                         }
                     }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable {
-                                linkFrom = ""
-                                linkTo = ""
-                                linkProtos = setOf("awg")
-                                linking = true
-                            }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text("+ New link", style = MaterialTheme.typography.bodyMedium, color = Link)
-                    }
                 }
-            }
 
-            item { Spacer(Modifier.height(24.dp)) }
+                item { Spacer(Modifier.height(24.dp)) }
+            }
         }
 
         if (status.isNotEmpty() || unreachable > 0) {
@@ -190,6 +194,33 @@ fun HostsScreen(
                 color = if (status.isNotEmpty()) DangerText else Warn,
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
             )
+        }
+    }
+
+    maintenance?.let { link ->
+        MaintenanceDialog(link, onDismiss = { maintenance = null }) {
+            maintenance = null
+            epoch++
+        }
+    }
+
+    exitLink?.let { link ->
+        ExitDialog(
+            entry = link.from,
+            links = links,
+            current = currentExit(link.from, links),
+            onDismiss = { exitLink = null },
+            onSaved = {
+                exitLink = null
+                epoch++
+            },
+        )
+    }
+
+    removal?.let { target ->
+        RemovalDialog(target, onDismiss = { removal = null }) {
+            removal = null
+            epoch++
         }
     }
 

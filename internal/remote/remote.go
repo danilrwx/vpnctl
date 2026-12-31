@@ -5,6 +5,7 @@ package remote
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -31,11 +32,10 @@ const (
 
 // Client is one SSH connection to a host, opened through its jump chain.
 type Client struct {
-	Name  string
-	addr  string
-	cfg   *ssh.ClientConfig
-	chain []string
-	conn  *ssh.Client
+	Name      string
+	conn      *ssh.Client
+	transport net.Conn
+	deadline  time.Time
 }
 
 // JumpChain is the host's via, its via and so on, outermost first: a, then b, then the host.
@@ -72,11 +72,16 @@ func JumpChain(st *state.State, host string) ([]string, error) {
 
 // Dial opens the connection: client -> jump -> host.
 func Dial(st *state.State, host string) (*Client, error) {
-	h, err := st.Host(host)
-	if err != nil {
-		return nil, err
-	}
+	return dial(st, host, time.Time{})
+}
 
+// DialProbe gives a short-lived probe one budget for connecting, traversing
+// every jump host and running commands. Use Dial for long-running jobs.
+func DialProbe(st *state.State, host string) (*Client, error) {
+	return dial(st, host, time.Now().Add(timeout))
+}
+
+func dial(st *state.State, host string, deadline time.Time) (*Client, error) {
 	chain, err := JumpChain(st, host)
 	if err != nil {
 		return nil, err
@@ -87,114 +92,84 @@ func Dial(st *state.State, host string) (*Client, error) {
 		return nil, err
 	}
 
-	addr, err := address(h)
-	if err != nil {
-		return nil, err
-	}
-
-	c := &Client{Name: host, addr: addr, chain: chain}
-	c.cfg = &ssh.ClientConfig{
-		User:              user(h),
-		Auth:              auth,
-		HostKeyCallback:   hostKeyCallback(h.HostKey, st.AcceptNewHostKey),
-		HostKeyAlgorithms: hostKeyAlgorithms(h.HostKey),
-		Timeout:           timeout,
-	}
-
-	var conn *ssh.Client
-	if len(chain) == 0 {
-		conn, err = ssh.Dial("tcp", addr, c.cfg)
+	c := &Client{Name: host, deadline: deadline}
+	for _, name := range append(chain, host) {
+		h, err := st.Host(name)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", host, err)
-		}
-	} else {
-		first, err := st.Host(chain[0])
-		if err != nil {
+			_ = c.Close()
 			return nil, err
 		}
 
-		jumpAddr, err := address(first)
-		if err != nil {
-			return nil, err
+		if err := c.connect(h, auth, st.AcceptNewHostKey); err != nil {
+			_ = c.Close()
+			return nil, fmt.Errorf("%s: %w", name, c.probeError(err))
 		}
-
-		jumpCfg := &ssh.ClientConfig{
-			User:              user(first),
-			Auth:              auth,
-			HostKeyCallback:   hostKeyCallback(first.HostKey, st.AcceptNewHostKey),
-			HostKeyAlgorithms: hostKeyAlgorithms(first.HostKey),
-			Timeout:           timeout,
-		}
-
-		conn, err = ssh.Dial("tcp", jumpAddr, jumpCfg)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", chain[0], err)
-		}
-
-		for _, name := range chain[1:] {
-			j, err := st.Host(name)
-			if err != nil {
-				_ = conn.Close()
-				return nil, err
-			}
-
-			a, err := address(j)
-			if err != nil {
-				_ = conn.Close()
-				return nil, err
-			}
-
-			next, err := dialThrough(conn, a, &ssh.ClientConfig{
-				User:              user(j),
-				Auth:              auth,
-				HostKeyCallback:   hostKeyCallback(j.HostKey, st.AcceptNewHostKey),
-				HostKeyAlgorithms: hostKeyAlgorithms(j.HostKey),
-				Timeout:           timeout,
-			})
-			if err != nil {
-				_ = conn.Close()
-				return nil, fmt.Errorf("%s: %w", name, err)
-			}
-
-			conn = next
-		}
-
-		next, err := dialThrough(conn, addr, c.cfg)
-		if err != nil {
-			_ = conn.Close()
-			return nil, fmt.Errorf("%s: %w", host, err)
-		}
-
-		conn = next
 	}
-
-	c.conn = conn
 
 	return c, nil
 }
 
-func dialThrough(jump *ssh.Client, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
-	nc, err := jump.Dial("tcp", addr)
+func (c *Client) connect(h state.Host, auth []ssh.AuthMethod, acceptNew bool) error {
+	addr, err := address(h)
 	if err != nil {
-		return nil, err
+		return err
 	}
 
-	cc, chans, reqs, err := ssh.NewClientConn(nc, addr, cfg)
-	if err != nil {
-		_ = nc.Close()
-		return nil, err
+	var nc net.Conn
+
+	if c.conn == nil {
+		d := net.Dialer{Timeout: timeout, Deadline: c.deadline}
+
+		nc, err = d.Dial("tcp", addr)
+		if err != nil {
+			return err
+		}
+		// SSH forwarded channels don't implement deadlines. All of them share
+		// this socket, including while a jump is opening the next channel.
+		c.transport = nc
+		if !c.deadline.IsZero() {
+			if err := nc.SetDeadline(c.deadline); err != nil {
+				return err
+			}
+		}
+	} else {
+		nc, err = c.conn.Dial("tcp", addr)
+		if err != nil {
+			return err
+		}
 	}
 
-	return ssh.NewClient(cc, chans, reqs), nil
+	cc, chans, reqs, err := ssh.NewClientConn(nc, addr, &ssh.ClientConfig{
+		User:              user(h),
+		Auth:              auth,
+		HostKeyCallback:   hostKeyCallback(h.HostKey, acceptNew),
+		HostKeyAlgorithms: hostKeyAlgorithms(h.HostKey),
+	})
+	if err != nil {
+		return err
+	}
+
+	c.conn = ssh.NewClient(cc, chans, reqs)
+
+	return nil
+}
+
+// SSH can report a transport timeout as EOF or a missing exit status.
+func (c *Client) probeError(err error) error {
+	if !c.deadline.IsZero() && !time.Now().Before(c.deadline) {
+		return fmt.Errorf("SSH probe timed out: %w", context.DeadlineExceeded)
+	}
+
+	return err
 }
 
 // Close ends the connection, every hop of the chain with it.
 func (c *Client) Close() error {
-	if c.conn == nil {
+	if c.transport == nil {
 		return nil
 	}
 
-	return c.conn.Close()
+	return c.transport.Close()
 }
 
 // Result is a finished remote command.
@@ -211,7 +186,7 @@ func (r Result) OK() bool { return r.Code == 0 }
 func (c *Client) Run(script string, stdin []byte) (Result, error) {
 	sess, err := c.conn.NewSession()
 	if err != nil {
-		return Result{}, fmt.Errorf("%s: session: %w", c.Name, err)
+		return Result{}, fmt.Errorf("%s: session: %w", c.Name, c.probeError(err))
 	}
 	defer func() { _ = sess.Close() }()
 
@@ -234,7 +209,7 @@ func (c *Client) Run(script string, stdin []byte) (Result, error) {
 			return res, nil
 		}
 
-		return res, fmt.Errorf("%s: %w", c.Name, err)
+		return res, fmt.Errorf("%s: %w", c.Name, c.probeError(err))
 	}
 
 	return res, nil

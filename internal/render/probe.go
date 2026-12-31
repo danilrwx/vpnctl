@@ -3,9 +3,41 @@ package render
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/danilrwx/vpnctl-go/internal/state"
 )
+
+// priorityProbe runs before the SOCKS check, even when the current exit is
+// healthy. PUT is idempotent: sing-box interrupts only on a selection change.
+func priorityProbe(st *state.State, host, engine string) string {
+	exit := st.Routing[host].Exit
+	if engine != engineSingBox || exit.Policy != "priority" || exit.Prefer == "" {
+		return ""
+	}
+
+	if l, ok := st.Link(host, exit.Prefer); !ok || l.Paused {
+		return ""
+	}
+
+	tag := "link-" + exit.Prefer
+	body, _ := json.Marshal(obj("name", tag))
+	// The URL uses one escaped path segment; keep the JSON a single
+	// shell literal even when the tag contains an apostrophe.
+	return fmt.Sprintf(`# Select independently of the current route or relative latency.
+clash() {
+  curl -q --noproxy '*' -fsS --max-time 8 "$@"
+}
+selection='{"name":"exit-fallback"}'
+if delay=$(clash 'http://%s/proxies/%s/delay?timeout=5000&url=%s') &&
+   printf '%%s\n' "$delay" | grep -Eq '^\{[[:space:]]*"delay"[[:space:]]*:[[:space:]]*[1-9][0-9]*[[:space:]]*\}$'; then
+  selection='%s'
+fi
+clash -X PUT -H 'Content-Type: application/json' -d "$selection" 'http://%s/proxies/exit-auto' ||
+  echo 'chain probe: exit selection failed' >&2
+`, StatsAPI, url.PathEscape(tag), url.QueryEscape(ProbeURL), strings.ReplaceAll(string(body), "'", `\u0027`), StatsAPI)
+}
 
 // probeScript is the chain check the entry runs on a timer: 204 through the
 // engine's socks inbound, and a notification when the answer changes.
@@ -78,7 +110,7 @@ if [ -r "$STATE" ]; then
 fi
 case ${last:-} in ''|*[!0-9]*) last=0 ;; esac
 was=${was:-ok}
-%s
+%s%s
 # what the chain is actually used for besides a 204: the fronting name of this
 # host and a Telegram endpoint. Both failed silently once — the chain probe was
 # green while the Telegram proxy was down for hours.
@@ -112,7 +144,7 @@ if [ "$was" != "fail" ] || [ $((now - last)) -ge "$REMIND" ]; then
   mkdir -p /var/lib/vpnctl && printf '%%s fail\n' "$now" > "$STATE"
 fi
 exit 1
-`, host, ProbeURL, notify, ProbePort, ProbePort, ownURL, telegramURL, mtgCheck, engine, engine, engine)
+`, host, ProbeURL, notify, priorityProbe(st, host, engine), ProbePort, ProbePort, ownURL, telegramURL, mtgCheck, engine, engine, engine)
 }
 
 // probeUnit is the oneshot service the timer starts.
@@ -167,11 +199,8 @@ func alertsEnv(st *state.State, host string) string {
 // sits on the near side of those edges.
 func probePlanJSON(st *state.State, host string) string {
 	plan := state.ProbePlan{Host: host, Links: []state.ProbeLink{}}
-	for i := range st.Links {
-		l := &st.Links[i]
-		if l.From != host {
-			continue
-		}
+	for _, ol := range activeOutLinks(st, host) {
+		l := ol.L
 
 		to, ok := st.Hosts[l.To]
 		if !ok {

@@ -63,6 +63,7 @@ type Request struct {
 
 // Response is what the host answers.
 type Response struct {
+	SelectedExit string            `json:"selected_exit,omitempty"`
 	V            int               `json:"v"`
 	OK           bool              `json:"ok"`
 	Code         string            `json:"code,omitempty"`
@@ -282,6 +283,10 @@ func Plan(r *Request, markerPath, bootstrapPath string) Response {
 		if sum, err := hashFile(p); err == nil {
 			res.Hashes[p] = sum
 		}
+	}
+
+	if res.Hashes["/etc/sing-box/config.json"] != "" && res.Hashes["/etc/vpnctl/probe.json"] != "" {
+		res.SelectedExit = selectedExit(proxiesURL)
 	}
 
 	return res

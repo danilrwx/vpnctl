@@ -117,7 +117,7 @@ func agentProbe(st *state.State, host string, paths []string) (plan.Probe, error
 		return plan.Probe{}, err
 	}
 
-	p := plan.Probe{Hashes: map[string]string{}, Missing: map[string]bool{}, Bootstrapped: resp.Bootstrapped}
+	p := plan.Probe{Hashes: map[string]string{}, Missing: map[string]bool{}, Bootstrapped: resp.Bootstrapped, SelectedExit: resp.SelectedExit}
 	if resp.Marker != "" && resp.Marker != "-" {
 		fields := strings.Fields(resp.Marker)
 		p.Marker, p.HasMarker = fields[0], true

@@ -369,6 +369,16 @@ func Apply(st *state.State, opts *Opts, out io.Writer) (Result, error) {
 		return result, err
 	}
 
+	// A targeted apply must not wait for unrelated SSH endpoints.
+	if opts.Host != "" {
+		files, ok := rendered[opts.Host]
+		if !ok {
+			return result, fmt.Errorf("nothing to apply: host not found")
+		}
+
+		rendered = render.Rendered{opts.Host: files}
+	}
+
 	plans, err := plan.PlanWith(st, rendered, at, opts.Prober)
 	if err != nil {
 		return result, err
@@ -377,10 +387,6 @@ func Apply(st *state.State, opts *Opts, out io.Writer) (Result, error) {
 	var names []string
 
 	for _, p := range plans {
-		if opts.Host != "" && p.Name != opts.Host {
-			continue
-		}
-
 		names = append(names, p.Name)
 	}
 

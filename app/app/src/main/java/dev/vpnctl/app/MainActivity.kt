@@ -89,7 +89,16 @@ fun parseDevices(json: String): List<DeviceRow> = try {
 }
 
 /** One link between two hosts, as the state describes it. */
-data class LinkRow(val from: String, val to: String, val active: String, val protocols: String)
+data class LinkRow(
+    val from: String,
+    val to: String,
+    val active: String,
+    val protocols: String,
+    val paused: Boolean = false,
+    val preferred: Boolean = false,
+    val exitPolicy: String = "auto",
+    val prioritySupported: Boolean = false,
+)
 
 /** parseHostLinks reads the node-to-node links. */
 fun parseHostLinks(json: String): List<LinkRow> = try {
@@ -102,6 +111,10 @@ fun parseHostLinks(json: String): List<LinkRow> = try {
             from = o.getString("from"),
             to = o.getString("to"),
             active = o.optString("active"),
+            paused = o.optBoolean("paused"),
+            preferred = o.optBoolean("preferred"),
+            exitPolicy = o.optString("exitPolicy", "auto"),
+            prioritySupported = o.optBoolean("prioritySupported"),
             protocols = if (protos == null) "" else (0 until protos.length()).joinToString(" ") { protos.getString(it) },
         )
     }
@@ -151,6 +164,7 @@ data class PlanHost(
     val bootstrapped: Boolean,
     val notes: List<String>,
     val files: List<PlanFile>,
+    val selectedExit: String = "",
 )
 
 /** parsePlan reads what plan.JSONOf writes: a host, a change count, files. */
@@ -165,6 +179,7 @@ fun parsePlan(json: String): List<PlanHost> = try {
             name = o.getString("name"),
             changes = o.getInt("changes"),
             unreachable = o.optString("unreachable"),
+            selectedExit = o.optString("selected_exit"),
             marker = o.optString("marker"),
             bootstrapped = o.optBoolean("bootstrapped"),
             notes = if (notes == null) emptyList() else (0 until notes.length()).map { notes.getString(it) },

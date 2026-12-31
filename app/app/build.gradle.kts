@@ -17,6 +17,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.vpnctl.app"
+        manifestPlaceholders["appLabel"] = "vpnctl"
         minSdk = 28
         targetSdk = 35
         versionCode = appVersionCode
@@ -47,6 +48,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            manifestPlaceholders["appLabel"] = "vpnctl DEBUG"
+        }
+
         release {
             // the core is a gomobile AAR and the UI is Compose: R8 has nothing
             // to strip here, and a rule file nobody wrote is worse than none

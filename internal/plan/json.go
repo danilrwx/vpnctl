@@ -5,6 +5,7 @@ type JSON []JSONHost
 
 // JSONHost is one host of the plan.
 type JSONHost struct {
+	SelectedExit string     `json:"selected_exit,omitempty"`
 	Name         string     `json:"name"`
 	Marker       string     `json:"marker,omitempty"`
 	Unpushed     bool       `json:"unpushed,omitempty"`
@@ -26,7 +27,7 @@ func JSONOf(plans []HostPlan) JSON {
 	out := make(JSON, 0, len(plans))
 	for _, p := range plans {
 		h := JSONHost{
-			Name: p.Name, Marker: p.Marker, Unpushed: p.Unpushed,
+			Name: p.Name, SelectedExit: p.SelectedExit, Marker: p.Marker, Unpushed: p.Unpushed,
 			Bootstrapped: p.Bootstrapped, Unreachable: p.Unreachable,
 			Changes: p.Changes(), Notes: p.Notes, Files: []JSONFile{},
 		}

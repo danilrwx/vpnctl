@@ -107,6 +107,31 @@ func OutLinks(st *state.State, host string) []OutLink {
 	return out
 }
 
+// Filter only after numbering: paused tunnels still own their AWG interfaces.
+func activeOutLinks(st *state.State, host string) []OutLink {
+	links := OutLinks(st, host)
+
+	active := links[:0]
+	for _, ol := range links {
+		if !ol.L.Paused {
+			active = append(active, ol)
+		}
+	}
+
+	return active
+}
+
+// A rule pinned to a paused link must not fall through to direct traffic.
+func routeAction(st *state.State, host string, a state.Action) state.Action {
+	if a.Kind == state.ActionLink && !a.IsAuto() {
+		if l, ok := st.Link(host, a.Link); ok && l.Paused {
+			return state.Action{Kind: state.ActionBlock}
+		}
+	}
+
+	return a
+}
+
 // InLinks returns the links arriving at the host, in state order.
 func InLinks(st *state.State, host string) []*state.Link {
 	var out []*state.Link

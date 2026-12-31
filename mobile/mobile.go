@@ -455,11 +455,15 @@ func (a *App) Devices() (string, error) {
 
 // HostLink is one node-to-node link, as the state describes it.
 type HostLink struct {
-	From      string   `json:"from"`
-	To        string   `json:"to"`
-	Protocols []string `json:"protocols,omitempty"`
-	Active    string   `json:"active,omitempty"`
-	Policy    string   `json:"policy,omitempty"`
+	Paused            bool     `json:"paused,omitempty"`
+	Preferred         bool     `json:"preferred,omitempty"`
+	ExitPolicy        string   `json:"exitPolicy"`
+	PrioritySupported bool     `json:"prioritySupported,omitempty"`
+	From              string   `json:"from"`
+	To                string   `json:"to"`
+	Protocols         []string `json:"protocols,omitempty"`
+	Active            string   `json:"active,omitempty"`
+	Policy            string   `json:"policy,omitempty"`
 }
 
 // HostLinks returns the links between hosts, sorted, as JSON.
@@ -467,8 +471,17 @@ func (a *App) HostLinks() string {
 	out := make([]HostLink, 0, len(a.st.Links))
 
 	for _, l := range a.st.Links {
+		exit := a.st.Routing[l.From].Exit
+
+		policy := exit.Policy
+		if policy == "" {
+			policy = "auto"
+		}
+
 		out = append(out, HostLink{
-			From: l.From, To: l.To, Protocols: l.Protocols, Active: l.Active, Policy: l.Policy,
+			Paused: l.Paused, Preferred: exit.Prefer == l.To, ExitPolicy: policy,
+			PrioritySupported: a.st.Hosts[l.From].Role == state.Entry && (a.st.Hosts[l.From].Engine == "sing-box" || a.st.Hosts[l.From].Engine == ""),
+			From:              l.From, To: l.To, Protocols: l.Protocols, Active: l.Active, Policy: l.Policy,
 		})
 	}
 
@@ -1394,25 +1407,61 @@ func (a *App) SaveInbound(host, name string, port int, path, sni string) (_ stri
 	return msg, nil
 }
 
-// SetExit picks the exit of a host: automatic, or fixed to one exit.
-func (a *App) SetExit(host, policy, prefer string) (string, error) {
+// SetExit changes the selected policy locally. A rejected change must leave
+// neither a modified routing file nor a new selection on the live screen.
+func (a *App) SetExit(host, policy, prefer string) (_ string, retErr error) {
+	finish, err := a.stage()
+	if err != nil {
+		return "", err
+	}
+	defer func() { finish(retErr) }()
+
 	msg, err := ops.ExitPolicySet(a.st, host, policy, prefer)
 	if err != nil {
 		return "", err
 	}
 
-	if err := state.SaveRouting(a.dir, host, a.st.Routing[host]); err != nil {
+	return a.persistSelection("routing/"+host+".yaml", msg, func() error {
+		return state.SaveRouting(a.dir, host, a.st.Routing[host])
+	})
+}
+
+// SetLinkPaused excludes an exit from this entry without revoking its credentials.
+func (a *App) SetLinkPaused(from, to string, paused bool) (_ string, retErr error) {
+	finish, err := a.stage()
+	if err != nil {
+		return "", err
+	}
+	defer func() { finish(retErr) }()
+
+	msg, err := ops.SetLinkPaused(a.st, from, to, paused)
+	if err != nil {
 		return "", err
 	}
 
+	return a.persistSelection("links.yaml", msg, func() error {
+		return state.SaveLinks(a.dir, a.st.Links)
+	})
+}
+
+func (a *App) persistSelection(path, msg string, write func() error) (string, error) {
 	if errs := validate.State(a.st); len(errs) > 0 {
 		return "", fmt.Errorf("invalid state: %s", errs[0])
 	}
 
-	if a.repo != nil {
-		if err := a.repo.Commit(msg); err != nil {
-			return "", err
+	err := a.persistFiles([]string{path}, func() error {
+		if err := write(); err != nil {
+			return err
 		}
+
+		if a.repo != nil {
+			return a.repo.Commit(msg)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return "", err
 	}
 
 	return msg, nil

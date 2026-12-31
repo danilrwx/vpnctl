@@ -63,6 +63,7 @@ type URLTest struct {
 }
 
 type Link struct {
+	Paused    bool     `yaml:"paused,omitempty"`
 	From      string   `yaml:"from"`
 	To        string   `yaml:"to"`
 	Protocols []string `yaml:"protocols"`

@@ -59,6 +59,7 @@ func (s Status) Mark() string {
 
 // HostPlan is the plan of one host.
 type HostPlan struct {
+	SelectedExit string
 	Name         string
 	Unreachable  string
 	Bootstrapped bool
@@ -124,6 +125,7 @@ func ProbeScript(paths []string) string {
 
 // Probe is the parsed answer of one host.
 type Probe struct {
+	SelectedExit string
 	Marker       string
 	HasMarker    bool
 	Unpushed     bool
@@ -307,7 +309,7 @@ func PlanWith(st *state.State, rendered render.Rendered, at time.Time, prober Pr
 			if prober != nil {
 				p, err = prober(name, paths)
 			} else {
-				c, err = remote.Dial(st, name)
+				c, err = remote.DialProbe(st, name)
 				if err != nil {
 					a.err = err
 					return
@@ -423,7 +425,12 @@ func PlanWith(st *state.State, rendered render.Rendered, at time.Time, prober Pr
 		}
 
 		hp.Bootstrapped = a.probe.Bootstrapped
+
 		hp.Marker = a.probe.Marker
+		if _, ok := st.Link(name, a.probe.SelectedExit); ok {
+			hp.SelectedExit = a.probe.SelectedExit
+		}
+
 		hp.Unpushed = a.probe.Unpushed
 
 		var old map[string]string

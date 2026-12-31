@@ -7,6 +7,7 @@ import (
 
 	"github.com/danilrwx/vpnctl-go/internal/secrets"
 	"github.com/danilrwx/vpnctl-go/internal/state"
+	"github.com/danilrwx/vpnctl-go/internal/validate"
 )
 
 // setNames are the inbounds the renderer knows how to write; a typo here would
@@ -201,7 +202,7 @@ func InboundSet(st *state.State, host, name string, port int, path, sni string) 
 	return fmt.Sprintf("inbounds: %s/%s: port %d", host, name, i.Port), nil
 }
 
-// ExitPolicySet is how a host picks its exit: automatic, or fixed to one exit.
+// ExitPolicySet is how a host picks its exit: automatic, fixed or preferred with fallback.
 // The empty policy is the automatic one the renderer already understands.
 func ExitPolicySet(st *state.State, host, policy, prefer string) (string, error) {
 	r, ok := st.Routing[host]
@@ -213,27 +214,22 @@ func ExitPolicySet(st *state.State, host, policy, prefer string) (string, error)
 	case "", "auto":
 		r.Exit.Policy = ""
 		r.Exit.Prefer = ""
-	case "fixed":
-		if prefer == "" {
-			return "", fmt.Errorf("a fixed exit needs a host")
-		}
-
-		h, ok := st.Hosts[prefer]
-		if !ok {
-			return "", fmt.Errorf("host %q is not described", prefer)
-		}
-
-		if h.Role != state.Exit {
-			return "", fmt.Errorf("host %q is not an exit", prefer)
-		}
-
-		r.Exit.Policy = "fixed"
+	case "fixed", "priority":
+		r.Exit.Policy = policy
 		r.Exit.Prefer = prefer
 	default:
-		return "", fmt.Errorf("policy %q: expected auto or fixed", policy)
+		return "", fmt.Errorf("policy %q: expected auto, fixed or priority", policy)
+	}
+
+	if err := validate.ExitPolicy(st, host, r.Exit); err != nil {
+		return "", err
 	}
 
 	st.Routing[host] = r
+
+	if r.Exit.Policy == "priority" {
+		return fmt.Sprintf("routing: %s: exit priority %s", host, prefer), nil
+	}
 
 	if r.Exit.Policy == "fixed" {
 		return fmt.Sprintf("routing: %s: exit fixed to %s", host, prefer), nil

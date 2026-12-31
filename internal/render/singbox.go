@@ -362,15 +362,12 @@ func isEngineUser(p string) bool {
 func linkOutbounds(st *state.State, host string) ([]any, string, error) {
 	outs := []any{}
 
-	type group struct {
-		tag string
-		val map[string]any
-	}
+	var (
+		groups []any
+		links  []string
+	)
 
-	var groups []group
-
-	routing := st.Routing[host]
-	for _, ol := range OutLinks(st, host) {
+	for _, ol := range activeOutLinks(st, host) {
 		l := ol.L
 
 		to, err := st.Host(l.To)
@@ -448,40 +445,44 @@ func linkOutbounds(st *state.State, host string) ([]any, string, error) {
 				"interval", fmt.Sprintf("%ds", l.URLTest.IntervalS), "tolerance", l.URLTest.ToleranceMS)
 		}
 
-		groups = append(groups, group{tag: gtag, val: g})
+		groups = append(groups, g)
+		links = append(links, gtag)
 	}
 
-	exitTag := "direct"
-
-	if len(groups) > 0 {
-		tags := make([]string, len(groups))
-		for i, g := range groups {
-			tags[i] = g.tag
-		}
-
-		if p := routing.Exit.Prefer; p != "" {
-			pt := "link-" + p
-			tags = append([]string{pt}, withoutStr(tags, pt)...)
-		}
-
-		var g map[string]any
-		if routing.Exit.Policy == "fixed" {
-			g = obj("type", "selector", "tag", "exit-auto", "outbounds", tags, "default", tags[0], "interrupt_exist_connections", true)
-		} else {
-			g = obj("type", "urltest", "tag", "exit-auto", "outbounds", tags, "url", ProbeURL,
-				"interval", fmt.Sprintf("%ds", routing.Exit.URLTest.IntervalS),
-				"tolerance", routing.Exit.URLTest.ToleranceMS)
-		}
-
-		groups = append(groups, group{tag: "exit-auto", val: g})
-		exitTag = "exit-auto"
+	outs = append(outs, groups...)
+	if len(links) == 0 {
+		return outs, "direct", nil
 	}
 
-	for _, g := range groups {
-		outs = append(outs, g.val)
+	exit := st.Routing[host].Exit
+	preferred := "link-" + exit.Prefer
+
+	hasPreferred := exit.Prefer != "" && containsStr(links, preferred)
+	if hasPreferred && exit.Policy != "priority" {
+		links = append([]string{preferred}, withoutStr(links, preferred)...)
 	}
 
-	return outs, exitTag, nil
+	selector := func(tags []string) map[string]any {
+		return obj("type", "selector", "tag", "exit-auto", "outbounds", tags, "default", tags[0], "interrupt_exist_connections", true)
+	}
+	urltest := func(tag string) map[string]any {
+		return obj("type", "urltest", "tag", tag, "outbounds", links, "url", ProbeURL,
+			"interval", fmt.Sprintf("%ds", exit.URLTest.IntervalS), "tolerance", exit.URLTest.ToleranceMS)
+	}
+
+	switch {
+	case exit.Policy == "fixed":
+		outs = append(outs, selector(links))
+	case exit.Policy == "priority" && hasPreferred:
+		// Before the first measurement urltest uses its first member. Don't
+		// pin the apply probe to a potentially dead preferred exit.
+		links = append(withoutStr(links, preferred), preferred)
+		outs = append(outs, urltest("exit-fallback"), selector([]string{"exit-fallback", preferred}))
+	default:
+		outs = append(outs, urltest("exit-auto"))
+	}
+
+	return outs, "exit-auto", nil
 }
 
 // SingBoxConfig renders /etc/sing-box/config.json.
@@ -664,7 +665,7 @@ func SingBoxConfig(st *state.State, host string, at time.Time) (string, error) {
 				m = obj("type", "logical", "mode", "and", "rules", []any{sc, cond})
 			}
 
-			rules = append(rules, merge(m, actionOf(r.Action, exitTag)))
+			rules = append(rules, merge(m, actionOf(routeAction(st, host, r.Action), exitTag)))
 		}
 	}
 

@@ -1,12 +1,41 @@
 package ops
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/danilrwx/vpnctl-go/internal/secrets"
 	"github.com/danilrwx/vpnctl-go/internal/state"
+	"github.com/danilrwx/vpnctl-go/internal/validate"
 )
+
+// SetLinkPaused changes only the directed link, never its credentials or routes.
+func SetLinkPaused(st *state.State, from, to string, paused bool) (string, error) {
+	next := *st
+	next.Links = slices.Clone(st.Links)
+
+	l, ok := next.Link(from, to)
+	if !ok {
+		return "", fmt.Errorf("there is no link %s->%s", from, to)
+	}
+
+	l.Paused = paused
+	change := "resumed"
+
+	if paused {
+		if errs := validate.ExitRouting(&next, from); len(errs) != 0 {
+			return "", errors.New(errs[0])
+		}
+
+		change = "paused"
+	}
+
+	st.Links = next.Links
+
+	return fmt.Sprintf("links: %s: %s", l.Key(), change), nil
+}
 
 // LinkSet adds or removes link protocols and sets the active one.
 // Returns the commit message.

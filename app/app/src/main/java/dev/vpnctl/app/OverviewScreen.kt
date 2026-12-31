@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.PlaylistPlay
@@ -101,11 +102,7 @@ fun OverviewScreen(
         links = withContext(Dispatchers.IO) { app?.let { parseHostLinks(it.hostLinks()) } ?: emptyList() }
 
         probing = true
-        status = onIo {
-            val json = app?.plan("") ?: return@onIo "no state"
-            plans = parsePlan(json).associateBy { it.name }
-            ""
-        }
+        status = loadPlans(app, head, hosts.map { it.name }, epoch > 0) { plans = it }
         probing = false
     }
 
@@ -113,7 +110,7 @@ fun OverviewScreen(
     val entries = hosts.count { it.role == "entry" }
     val exits = hosts.count { it.role == "exit" }
     val unreachable = plans.values.count { it.unreachable.isNotEmpty() }
-    val changes = plans.values.sumOf { it.changes }
+    val changes = plans.values.filter { it.unreachable.isEmpty() }.sumOf { it.changes }
     val behind = plans.values.count { it.marker.isNotEmpty() && head.isNotEmpty() && it.marker != head }
 
     val attention = plans.values.filter { it.unreachable.isNotEmpty() || it.changes > 0 || it.marker != head }
@@ -160,12 +157,14 @@ fun OverviewScreen(
                     InfoChip("HEAD ${head.ifEmpty { "—" }}", color = Muted)
                     InfoChip(
                         when {
-                            probing -> "probing…"
+                            probing -> "${plans.size}/${hosts.size} checked"
+                            plans.size < hosts.size -> "check failed"
+                            unreachable > 0 -> "$unreachable offline"
                             changes > 0 -> "$changes changes"
                             else -> "in sync"
                         },
                         color = when {
-                            probing -> Warn
+                            probing || plans.size < hosts.size || unreachable > 0 -> Warn
                             changes > 0 -> Warn
                             else -> OkText
                         },
@@ -264,9 +263,10 @@ fun OverviewScreen(
                     StatCard("Users", "$active", "${users.size} total", modifier = Modifier.weight(1f))
                     StatCard(
                         "Hosts",
-                        if (probing) "—" else "${hosts.size}",
+                        "${hosts.size}",
                         when {
-                            probing -> "probing…"
+                            probing -> "${plans.size}/${hosts.size} checked"
+                            plans.size < hosts.size -> "check failed"
                             unreachable > 0 -> "$unreachable unreachable"
                             else -> "all answer"
                         },
@@ -276,7 +276,8 @@ fun OverviewScreen(
                         "Changes",
                         if (probing) "—" else "$changes",
                         when {
-                            probing -> "probing…"
+                            probing -> "${plans.size}/${hosts.size} checked"
+                            plans.size < hosts.size -> "check failed"
                             behind > 0 -> "$behind behind"
                             else -> "on apply"
                         },
@@ -319,7 +320,13 @@ fun hostTone(plan: PlanHost?, head: String): Color = when {
 }
 
 @Composable
-fun HostRowView(host: HostRow, plan: PlanHost?, head: String, onClick: () -> Unit = {}) {
+fun HostRowView(
+    host: HostRow,
+    plan: PlanHost?,
+    head: String,
+    onClick: () -> Unit = {},
+    onRemove: (() -> Unit)? = null,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -341,6 +348,9 @@ fun HostRowView(host: HostRow, plan: PlanHost?, head: String, onClick: () -> Uni
                 maxLines = 1,
             )
 
+            if (plan != null && plan.selectedExit.isNotEmpty()) {
+                Text("Selected exit: ${plan.selectedExit}", style = MaterialTheme.typography.bodySmall, color = Ink)
+            }
             MonoText(
                 when {
                     plan == null -> "not probed"
@@ -366,7 +376,7 @@ fun HostRowView(host: HostRow, plan: PlanHost?, head: String, onClick: () -> Uni
 
         Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(start = 8.dp)) {
             Text(
-                plan?.let { "${it.changes}" } ?: "—",
+                plan?.takeIf { it.unreachable.isEmpty() }?.changes?.toString() ?: "—",
                 style = monoStyle(MaterialTheme.typography.bodyMedium),
                 color = when {
                     plan == null -> Muted
@@ -375,10 +385,14 @@ fun HostRowView(host: HostRow, plan: PlanHost?, head: String, onClick: () -> Uni
                 },
             )
             Text(
-                if (plan != null && plan.changes > 0) "to apply" else "changes",
+                if (plan != null && plan.unreachable.isEmpty() && plan.changes > 0) "to apply" else "changes",
                 style = MaterialTheme.typography.labelMedium,
                 color = Muted,
             )
+        }
+
+        if (onRemove != null) {
+            IconAction(Icons.Outlined.Delete, onRemove, "Remove host ${host.name}", tint = DangerText)
         }
     }
 }

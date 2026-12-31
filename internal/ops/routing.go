@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/danilrwx/vpnctl-go/internal/state"
+	"github.com/danilrwx/vpnctl-go/internal/validate"
 )
 
 // RuleInput is one routing rule as a form produces it: what it matches and what
@@ -61,6 +62,10 @@ func RuleAdd(st *state.State, host, chainName string, in RuleInput) (string, err
 
 	action, err := state.ParseAction(in.Action)
 	if err != nil {
+		return "", err
+	}
+
+	if err := validate.RuleAction(st, host, action); err != nil {
 		return "", err
 	}
 
@@ -134,6 +139,12 @@ func RuleToggle(st *state.State, host, chainName string, index int, on bool) (st
 
 	if index < 0 || index >= len(rules) {
 		return "", fmt.Errorf("rule %d: the chain has %d", index, len(rules))
+	}
+
+	if on {
+		if err := validate.RuleAction(st, host, rules[index].Action); err != nil {
+			return "", err
+		}
 	}
 
 	rules[index].Enabled = &on

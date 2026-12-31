@@ -71,8 +71,8 @@ func (a *App) Routing() string {
 }
 
 func exitText(e state.ExitPolicy) string {
-	if e.Policy == "fixed" && e.Prefer != "" {
-		return "fixed · prefer " + e.Prefer
+	if (e.Policy == "fixed" || e.Policy == "priority") && e.Prefer != "" {
+		return e.Policy + " · prefer " + e.Prefer
 	}
 
 	if e.Policy == "" {

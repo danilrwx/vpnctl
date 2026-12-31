@@ -66,19 +66,45 @@ fun PlanScreen(ctx: android.content.Context, modifier: Modifier, onBack: () -> U
     var applyLines by remember { mutableStateOf(emptyList<String>()) }
     var applyDone by remember { mutableStateOf(false) }
 
-    val head = remember { app?.head().orEmpty() }
-    val files = hosts.sumOf { h -> h.files.count { it.status != "=" } }
-    val changed = hosts.count { it.changes > 0 || it.unreachable.isNotEmpty() }
+    var target by remember { mutableStateOf<String?>(null) }
+    var expected by remember { mutableStateOf(emptyList<String>()) }
+    var probeJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val head = repo.head
+    val files = hosts.filter { it.unreachable.isEmpty() }.sumOf { h -> h.files.count { it.status != "=" } }
+    val changed = hosts.count { it.changes > 0 && it.unreachable.isEmpty() }
+    val canApply = repo.branch.isNotEmpty() && repo.clean && repo.pushed
+    val complete = !probing && hosts.size == roles.size && hosts.isNotEmpty()
+    val allOnline = hosts.all { it.unreachable.isEmpty() }
 
-    suspend fun load() {
+    fun load(refresh: Boolean = true) {
+        probeJob?.cancel()
         probing = true
-        repo = withContext(Dispatchers.IO) { parseRepoState(app?.repoState() ?: "{}") }
-        status = onIo {
-            val json = app?.plan("") ?: return@onIo "no state"
-            hosts = parsePlan(json)
-            ""
+        hosts = emptyList()
+        probeJob = scope.launch {
+            repo = withContext(Dispatchers.IO) { parseRepoState(app?.repoState() ?: "{}") }
+            status = loadPlans(app, repo.head, roles.keys, refresh) { hosts = it.values.toList() }
+            probing = false
         }
-        probing = false
+    }
+
+    fun runApply(name: String) {
+        if (busy || !canApply) return
+        probeJob?.cancel()
+        expected = if (name.isEmpty()) hosts.map { it.name } else listOf(name)
+        applying = true
+        applyDone = false
+        applyLines = emptyList()
+        busy = true
+        status = "applying…"
+        scope.launch {
+            val out = onIo {
+                applyWithProgress(app, name) { line -> applyLines = applyLines + line }
+            }
+            busy = false
+            applyDone = true
+            if (out != "applied") applyLines = applyLines + "✗ $out"
+            load()
+        }
     }
 
     // One action at a time: the hosts see a series of requests and a second apply
@@ -92,7 +118,7 @@ fun PlanScreen(ctx: android.content.Context, modifier: Modifier, onBack: () -> U
         status = "…"
 
         scope.launch {
-            status = onIo(block)
+            status = block()
             busy = false
         }
     }
@@ -102,7 +128,7 @@ fun PlanScreen(ctx: android.content.Context, modifier: Modifier, onBack: () -> U
             app?.let { parseHosts(it.hosts()) }?.associate { it.name to it.role }.orEmpty()
         }
 
-        load()
+        load(refresh = false)
     }
 
     if (applying) {
@@ -110,7 +136,7 @@ fun PlanScreen(ctx: android.content.Context, modifier: Modifier, onBack: () -> U
             lines = applyLines,
             done = applyDone,
             busy = busy,
-            expected = hosts.map { it.name },
+            expected = expected,
             onClose = {
                 applying = false
                 applyLines = emptyList()
@@ -123,10 +149,10 @@ fun PlanScreen(ctx: android.content.Context, modifier: Modifier, onBack: () -> U
     Column(modifier = modifier.fillMaxSize()) {
         ScreenHeader(
             title = "Plan",
-            subtitle = "${head.ifEmpty { "—" }} · ${hosts.size} hosts, $files ${plural(files, "file", "files")}",
+            subtitle = "${head.ifEmpty { "—" }} · ${roles.size} hosts, $files ${plural(files, "file", "files")}",
             onBack = onBack,
             backIcon = Icons.Outlined.Close,
-            actions = { IconAction(Icons.Outlined.Refresh, { scope.launch { load() } }, "Reload") },
+            actions = { IconAction(Icons.Outlined.Refresh, { if (!busy && !probing) load() }, "Reload") },
         )
 
         LazyColumn(modifier = Modifier.weight(1f)) {
@@ -149,13 +175,15 @@ fun PlanScreen(ctx: android.content.Context, modifier: Modifier, onBack: () -> U
                         }
 
                         if (probing) {
-                            Text("probing every host…", style = MaterialTheme.typography.bodySmall, color = Muted)
+                            Text("${hosts.size}/${roles.size} hosts checked…", style = MaterialTheme.typography.bodySmall, color = Muted)
                         }
 
                         when {
-                            hosts.isEmpty() && !probing -> {
+                            probing -> Unit
+                            roles.isEmpty() -> {
                                 Text("nothing to plan", style = MaterialTheme.typography.bodySmall, color = Muted)
                             }
+                            !complete || !allOnline -> Text("Incomplete plan · apply individual reachable hosts below", color = Warn)
                             changed == 0 -> {
                                 Text("✓ every host is at $head", style = MaterialTheme.typography.bodySmall, color = OkText)
                             }
@@ -195,6 +223,9 @@ fun PlanScreen(ctx: android.content.Context, modifier: Modifier, onBack: () -> U
                     host = host,
                     role = roles[host.name].orEmpty(),
                     head = head,
+                    onApply = if (canApply && !busy && host.bootstrapped && host.unreachable.isEmpty()) {
+                        { target = host.name }
+                    } else null,
                     onDiff = { path ->
                         drift = host.name to path
                         diffText = ""
@@ -269,12 +300,11 @@ fun PlanScreen(ctx: android.content.Context, modifier: Modifier, onBack: () -> U
             )
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val canApply = repo.branch.isNotEmpty() && repo.clean && repo.pushed
 
                 PrimaryButton(
                     text = when {
                         busy -> if (canApply) "applying…" else "pushing…"
-                        canApply -> "Apply ${hosts.size} hosts"
+                        canApply -> "Apply ${roles.size} hosts"
                         else -> "Push to origin"
                     },
                     onClick = {
@@ -304,31 +334,23 @@ fun PlanScreen(ctx: android.content.Context, modifier: Modifier, onBack: () -> U
                             return@PrimaryButton
                         }
 
-                        applying = true
-                        applyDone = false
-                        applyLines = emptyList()
-                        busy = true
-                        status = "applying…"
-
-                        scope.launch {
-                            val out = onIo {
-                                applyWithProgress(app, "") { line -> applyLines = applyLines + line }
-                            }
-
-                            busy = false
-                            applyDone = true
-                            status = out
-
-                            // the hosts just changed: show what is left, not what was
-                            if (out == "applied") {
-                                load()
-                            }
-                        }
+                        runApply("")
                     },
-                    enabled = !busy && hosts.isNotEmpty(),
+                    enabled = !busy && if (canApply) complete && allOnline else repo.clean && repo.branch.isNotEmpty(),
                     modifier = Modifier.weight(1f),
                 )
             }
+        }
+    }
+
+    target?.let { name ->
+        AppDialog(
+            title = "Apply to $name only?",
+            onDismiss = { target = null },
+            confirmLabel = "Apply",
+            onConfirm = { target = null; runApply(name) },
+        ) {
+            Text("Other hosts will not be updated. Linked hosts may need matching changes.")
         }
     }
 
@@ -544,6 +566,7 @@ fun HostPlanCard(
     host: PlanHost,
     role: String,
     head: String,
+    onApply: (() -> Unit)?,
     onDiff: (String) -> Unit,
     onAdopt: (String) -> Unit,
 ) {
@@ -601,6 +624,10 @@ fun HostPlanCard(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
+        }
+
+        if (onApply != null) {
+            TextButton(onClick = onApply) { Text("Apply only to ${host.name}") }
         }
 
         host.files.filter { it.status == "!" }.forEach { file ->

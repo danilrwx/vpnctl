@@ -333,6 +333,10 @@ func State(st *state.State) []string {
 		}
 	}
 
+	for _, host := range sortedHosts(st) {
+		errs = append(errs, ExitRouting(st, host)...)
+	}
+
 	for _, host := range sortedKeys(st.Routing) {
 		r := st.Routing[host]
 
@@ -342,30 +346,12 @@ func State(st *state.State) []string {
 			continue
 		}
 
-		if p := r.Exit.Prefer; p != "" {
-			if _, ok := st.Link(host, p); !ok {
-				err("routing/%s.yaml: exit.prefer «%s» but there is no link %s->%s", host, p, host, p)
-			}
-		}
-
-		if r.Exit.Policy == "fixed" && r.Exit.Prefer == "" {
-			err("routing/%s.yaml: exit.policy fixed requires prefer", host)
-		}
-
 		inboundNames := map[string]bool{"probe": true}
 		for p := range st.Inbounds[host] {
 			inboundNames[p] = true
 		}
 
-		groups := []struct {
-			name  string
-			rules []state.Rule
-		}{
-			{"all", r.Groups.All},
-			{"split", r.Groups.Split},
-			{"full", r.Groups.Full},
-		}
-		for _, g := range groups {
+		for _, g := range ruleGroups(r.Groups) {
 			if h.Role != state.Entry && len(g.rules) > 0 {
 				err("routing/%s.yaml: routing rules exist only on entries", host)
 			}
@@ -382,12 +368,6 @@ func State(st *state.State) []string {
 				for _, ib := range rule.Match.Inbound {
 					if !inboundNames[ib] {
 						err("%s: inbound «%s» is not described on the host", at, ib)
-					}
-				}
-
-				if rule.Action.Kind == state.ActionLink && rule.Action.Link != "auto" {
-					if _, ok := st.Link(host, rule.Action.Link); !ok {
-						err("%s: there is no link %s->%s", at, host, rule.Action.Link)
 					}
 				}
 

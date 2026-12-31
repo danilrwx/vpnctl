@@ -1,15 +1,19 @@
 package remote
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
+	"io"
 	"net"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -24,6 +28,11 @@ type fakeSSH struct {
 }
 
 func newFakeSSH(t *testing.T) *fakeSSH {
+	t.Helper()
+	return listenSSH(t, serveSSH)
+}
+
+func listenSSH(t *testing.T, serve func(net.Conn, *ssh.ServerConfig)) *fakeSSH {
 	t.Helper()
 
 	_, hostKey, err := ed25519.GenerateKey(rand.Reader)
@@ -55,7 +64,7 @@ func newFakeSSH(t *testing.T) *fakeSSH {
 				return
 			}
 
-			go serveSSH(conn, cfg)
+			go serve(conn, cfg)
 		}
 	}()
 
@@ -232,4 +241,94 @@ func TestDialFirstContact(t *testing.T) {
 	}
 
 	_ = c.Close()
+}
+
+func TestProbeDeadline(t *testing.T) {
+	clientIdentity(t)
+
+	for _, stage := range []string{"banner", "jump open", "forwarded banner", "command"} {
+		t.Run(stage, func(t *testing.T) {
+			stalled := make(chan struct{})
+			f := listenSSH(t, func(conn net.Conn, cfg *ssh.ServerConfig) {
+				defer func() { _ = conn.Close() }()
+				// Safety net if the client deadline regresses.
+				_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+
+				if stage == "banner" {
+					close(stalled)
+
+					_, _ = io.Copy(io.Discard, conn)
+
+					return
+				}
+
+				server, chans, reqs, err := ssh.NewServerConn(conn, cfg)
+				if err != nil {
+					return
+				}
+
+				go ssh.DiscardRequests(reqs)
+
+				ch, ok := <-chans
+				if !ok {
+					return
+				}
+
+				if stage == "command" {
+					_, requests, err := ch.Accept()
+					if err != nil {
+						return
+					}
+
+					req, ok := <-requests
+					if !ok || req.Type != "exec" {
+						return
+					}
+
+					_ = req.Reply(true, nil)
+				} else {
+					if ch.ChannelType() != "direct-tcpip" {
+						return
+					}
+
+					if stage == "forwarded banner" {
+						if _, _, err := ch.Accept(); err != nil {
+							return
+						}
+					}
+				}
+
+				close(stalled)
+
+				_ = server.Wait()
+			})
+
+			st := dialState(t, f, true, false)
+			if stage == "jump open" || stage == "forwarded banner" {
+				h := st.Hosts["node"]
+				st.Hosts["jump"] = h
+				h.Via = "jump"
+				st.Hosts["node"] = h
+			}
+
+			start := time.Now()
+
+			c, err := dial(st, "node", start.Add(300*time.Millisecond))
+			if err == nil {
+				defer func() { _ = c.Close() }()
+
+				_, err = c.Run("vpnctl-agent", []byte("{}"))
+			}
+
+			select {
+			case <-stalled:
+			default:
+				t.Fatalf("did not reach %s: %v", stage, err)
+			}
+
+			if elapsed := time.Since(start); !errors.Is(err, context.DeadlineExceeded) || elapsed > 2*time.Second {
+				t.Fatalf("expected probe timeout, got %v after %v", err, elapsed)
+			}
+		})
+	}
 }

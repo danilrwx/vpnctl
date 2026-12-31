@@ -104,7 +104,7 @@ func agentProbe(st *state.State, host string, paths []string) (plan.Probe, error
 		return plan.Probe{}, fmt.Errorf("no signer: the device cannot ask the agent")
 	}
 
-	c, err := remote.Dial(st, host)
+	c, err := remote.DialProbe(st, host)
 	if err != nil {
 		return plan.Probe{}, err
 	}
@@ -126,7 +126,7 @@ func agentProbe(st *state.State, host string, paths []string) (plan.Probe, error
 		return plan.Probe{}, err
 	}
 
-	p := plan.Probe{Hashes: resp.Hashes, Missing: map[string]bool{}, Bootstrapped: resp.Bootstrapped}
+	p := plan.Probe{Hashes: resp.Hashes, Missing: map[string]bool{}, Bootstrapped: resp.Bootstrapped, SelectedExit: resp.SelectedExit}
 
 	if resp.Marker != "" && resp.Marker != "-" {
 		fields := strings.Fields(resp.Marker)
@@ -153,7 +153,7 @@ func agentRead(st *state.State, host, path string) (string, error) {
 		return "", fmt.Errorf("no signer: the device cannot read from the agent")
 	}
 
-	c, err := remote.Dial(st, host)
+	c, err := remote.DialProbe(st, host)
 	if err != nil {
 		return "", err
 	}

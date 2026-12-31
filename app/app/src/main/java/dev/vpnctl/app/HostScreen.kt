@@ -67,6 +67,7 @@ fun HostScreen(ctx: android.content.Context, modifier: Modifier, name: String, o
     var certNote by remember { mutableStateOf("") }
     var series by remember { mutableStateOf(emptyList<MetricsRow>()) }
     var metricsNote by remember { mutableStateOf("") }
+    var removal by remember(name) { mutableStateOf<Removal?>(null) }
     var editing by remember { mutableStateOf(false) }
     var editSSH by remember { mutableStateOf("") }
     var editIP by remember { mutableStateOf("") }
@@ -90,11 +91,7 @@ fun HostScreen(ctx: android.content.Context, modifier: Modifier, name: String, o
         // them together, or the screen spends a handshake per card
         kotlinx.coroutines.coroutineScope {
             launch {
-                status = onIo {
-                    val json = app?.plan(name) ?: return@onIo "no state"
-                    plan = parsePlan(json).firstOrNull { it.name == name }
-                    ""
-                }
+                status = loadPlans(app, head, listOf(name), epoch > 0) { plan = it[name] }
             }
 
             launch {
@@ -380,23 +377,7 @@ fun HostScreen(ctx: android.content.Context, modifier: Modifier, name: String, o
                                 HorizontalDivider(color = Edge)
                             }
 
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                MonoText(
-                                    "${link.from} → ${link.to}",
-                                    color = Ink,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f),
-                                )
-
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    link.protocols.split(" ").filter { it.isNotEmpty() }.forEach { proto ->
-                                        Pill(proto, if (proto == link.active) PillKind.OK else PillKind.PLAIN)
-                                    }
-                                }
-                            }
+                            HostLinkRow(link, onRemove = { removal = Removal.Link(link.from, link.to) })
                         }
                     }
                 }
@@ -444,13 +425,13 @@ fun HostScreen(ctx: android.content.Context, modifier: Modifier, name: String, o
                 }
             }
 
-            item {
-                Text(
-                    "editing, bootstrap and host actions stay on the command line · this screen reads the state",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Muted,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                )
+            if (h != null) {
+                item {
+                    androidx.compose.material3.TextButton(
+                        onClick = { removal = Removal.Host(name) },
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    ) { Text("Remove host", color = DangerText) }
+                }
             }
 
             if (status.isNotEmpty()) {
@@ -465,6 +446,16 @@ fun HostScreen(ctx: android.content.Context, modifier: Modifier, name: String, o
             }
 
             item { Spacer(Modifier.height(24.dp)) }
+        }
+    }
+
+    removal?.let { target ->
+        RemovalDialog(target, onDismiss = { removal = null }) {
+            removal = null
+            when (target) {
+                is Removal.Host -> onBack()
+                is Removal.Link -> epoch++
+            }
         }
     }
 

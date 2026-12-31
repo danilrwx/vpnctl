@@ -405,3 +405,28 @@ func TestApplyAgentWithoutMarkerRefuses(t *testing.T) {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }
+
+func TestTargetedApplyProbesOnlyTarget(t *testing.T) {
+	host := newFakeHost(t, "-\nyes\n-\n")
+	dir := itestState(t, host.addr, strings.TrimSpace(string(ssh.MarshalAuthorizedKey(host.pub))))
+
+	st, err := state.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	st.Hosts["other"] = st.Hosts["node"]
+	st.Inbounds["other"] = st.Inbounds["node"]
+	st.FillStubSecrets()
+
+	opts := &Opts{Host: "node", Prober: func(name string, _ []string) (plan.Probe, error) {
+		if name != "node" {
+			t.Errorf("unexpected probe of %q", name)
+		}
+
+		return plan.Probe{}, errors.New("target offline")
+	}}
+	if _, err := Apply(st, opts, io.Discard); err == nil || !strings.Contains(err.Error(), "target offline") {
+		t.Fatalf("expected target failure, got %v", err)
+	}
+}

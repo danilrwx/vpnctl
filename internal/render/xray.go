@@ -174,9 +174,9 @@ func XrayConfig(st *state.State, host string, at time.Time) (string, error) {
 	balancers := []any{}
 	routing := st.Routing[host]
 
-	var linkTags []string
+	subjects := []string{}
 
-	for _, ol := range OutLinks(st, host) {
+	for _, ol := range activeOutLinks(st, host) {
 		l := ol.L
 
 		to, err := st.Host(l.To)
@@ -236,25 +236,16 @@ func XrayConfig(st *state.State, host string, at time.Time) (string, error) {
 		}
 
 		balancers = append(balancers, obj("tag", gtag, "selector", selected, "strategy", obj("type", "leastPing")))
-		linkTags = append(linkTags, gtag)
+		subjects = append(subjects, l.To+"-")
 	}
 
-	exitSel := []string{}
-	if routing.Exit.Policy == "fixed" && routing.Exit.Prefer != "" {
-		exitSel = []string{routing.Exit.Prefer + "-"}
-	} else {
-		for _, t := range linkTags {
-			exitSel = append(exitSel, strings.TrimPrefix(t, "link-")+"-")
+	if len(subjects) > 0 {
+		exitSel := subjects
+		if p := routing.Exit.Prefer + "-"; routing.Exit.Policy == "fixed" && containsStr(subjects, p) {
+			exitSel = []string{p}
 		}
-	}
 
-	if len(linkTags) > 0 {
 		balancers = append(balancers, obj("tag", "exit-auto", "selector", exitSel, "strategy", obj("type", "leastPing")))
-	}
-
-	subjects := []string{}
-	for _, ol := range OutLinks(st, host) {
-		subjects = append(subjects, ol.L.To+"-")
 	}
 
 	rules := []any{obj("type", "field", "inboundTag", []string{"api"}, "outboundTag", "api")}
@@ -265,7 +256,7 @@ func XrayConfig(st *state.State, host string, at time.Time) (string, error) {
 		case a.Kind == state.ActionBlock:
 			return obj("outboundTag", "block")
 		case a.IsAuto():
-			if len(linkTags) == 0 {
+			if len(subjects) == 0 {
 				return obj("outboundTag", "direct")
 			}
 
@@ -343,7 +334,7 @@ func XrayConfig(st *state.State, host string, at time.Time) (string, error) {
 					rule["user"] = scopeUsers
 				}
 
-				rules = append(rules, merge(rule, target(r.Action)))
+				rules = append(rules, merge(rule, target(routeAction(st, host, r.Action))))
 			}
 		}
 	}

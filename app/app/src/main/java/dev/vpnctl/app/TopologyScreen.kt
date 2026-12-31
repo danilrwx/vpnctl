@@ -53,11 +53,7 @@ fun TopologyScreen(ctx: android.content.Context, modifier: Modifier, onBack: () 
         hosts = withContext(Dispatchers.IO) { app?.let { parseHosts(it.hosts()) } ?: emptyList() }
         links = withContext(Dispatchers.IO) { app?.let { parseHostLinks(it.hostLinks()) } ?: emptyList() }
 
-        status = onIo {
-            val json = app?.plan("") ?: return@onIo "no state"
-            plans = parsePlan(json).associateBy { it.name }
-            ""
-        }
+        status = loadPlans(app, head, hosts.map { it.name }, epoch > 0) { plans = it }
     }
 
     val entries = hosts.filter { it.role == "entry" }
@@ -111,21 +107,26 @@ fun TopologyScreen(ctx: android.content.Context, modifier: Modifier, onBack: () 
 
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             exits.forEach { exit ->
-                                // a link names the protocol it pumped through; an
-                                // exit no link carries traffic through is standby
-                                val carried = links.any { it.to == exit.name && it.active.isNotEmpty() }
+                                val incoming = links.filter { it.to == exit.name }
+                                val label = when {
+                                    incoming.any { plans[it.from]?.selectedExit == exit.name } -> "selected"
+                                    incoming.isEmpty() -> "unlinked"
+                                    incoming.all { it.paused } -> "paused"
+                                    incoming.any { it.preferred } -> "preferred"
+                                    else -> "configured"
+                                }
 
                                 TopologyNode(
                                     host = exit,
                                     plan = plans[exit.name],
                                     head = head,
-                                    subtitle = "exit · " + if (carried) "active" else "standby",
+                                    subtitle = "exit · $label",
                                 )
                             }
                         }
 
                         Text(
-                            "drawn from the state · the hosts answer for themselves in the links below",
+                            "Selected is reported by the entry at the last check. Other labels show local configuration.",
                             style = MaterialTheme.typography.labelMedium,
                             color = Muted,
                             modifier = Modifier.padding(top = 14.dp),
@@ -136,6 +137,7 @@ fun TopologyScreen(ctx: android.content.Context, modifier: Modifier, onBack: () 
 
             items(links.size) { index ->
                 val link = links[index]
+                val selected = plans[link.from]?.selectedExit == link.to
 
                 SurfaceCard(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                     Column(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
@@ -147,9 +149,14 @@ fun TopologyScreen(ctx: android.content.Context, modifier: Modifier, onBack: () 
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
-                                if (link.active.isNotEmpty()) "active" else "standby",
+                                when {
+                                    selected -> "selected"
+                                    link.paused -> "paused"
+                                    link.preferred -> link.exitPolicy
+                                    else -> "configured"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (link.active.isNotEmpty()) OkText else Muted,
+                                color = if (selected) OkText else Muted,
                             )
                         }
 
@@ -199,6 +206,7 @@ fun TopologyNode(host: HostRow, plan: PlanHost?, head: String, subtitle: String)
     val ready = plan != null && plan.unreachable.isEmpty() && plan.bootstrapped
     val dashed = !ready
     val tone: Color = when {
+        plan == null -> Muted
         !ready -> Danger
         plan?.changes != null && plan.changes > 0 -> Warn
         else -> Ok
